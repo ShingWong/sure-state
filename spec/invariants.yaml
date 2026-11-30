@@ -1,0 +1,1021 @@
+# Machine-readable invariants for sure-state.
+# Contract: docs/INVARIANTS.md. Status values: specified | implemented | tested | hardened | frozen.
+# No invariant is "hardened" yet; see docs/INVARIANTS.md section 10.
+version: 1
+part: sure-state
+project: <sure-state checkout>
+spec: docs/INVARIANTS.md
+package_version: 0.1.10
+license: MIT
+brain: sure-state
+offline_decision: prohibited
+invariants:
+  - id: SURE-STATE-101
+    title: Server-first mutations converge on a post-mutation list
+    statement: >-
+      Every server-first mutation that is not superseded by a newer
+      push/generation (create, update, updateField, delete) awaits a full
+      fetch() and resolves only after items equals that list response.
+    type: safety
+    enforcement:
+      - "src/create-entity-store.ts:123-244"
+    evidence:
+      - "src/create-entity-store.test.ts:94"
+      - "src/create-entity-store.test.ts:128"
+    status: implemented
+    failure: "Violation leaves items at a pre-mutation snapshot while the promise resolves as success."
+
+  - id: SURE-STATE-102
+    title: Client-first success postconditions
+    statement: >-
+      client-first applies nothing before the API resolves; on a non-superseded
+      success create prepends the returned entity, update/updateField replace
+      the matching row with the newer-versioned response, and delete removes the
+      row and clears selectedId when it matched.
+    type: safety
+    enforcement:
+      - "src/create-entity-store.ts:123-244"
+    evidence:
+      - "src/create-entity-store.test.ts:82"
+      - "src/create-entity-store.test.ts:107"
+      - "src/create-entity-store.test.ts:117"
+      - "src/create-entity-store.test.ts:138"
+      - "src/field-mutations.test.ts:56"
+    status: tested
+    failure: "Mutation rejects with the API error; error is set; items and selectedId remain unchanged."
+
+  - id: SURE-STATE-103
+    title: API failure preserves the cache
+    statement: >-
+      For a non-superseded call, if the API rejects, items and selectedId are
+      unchanged, isLoading is false, error is the message (or a stable
+      fallback), and the promise rejects. A superseded call still rejects but
+      must not overwrite the current error.
+    type: safety
+    enforcement:
+      - "src/create-entity-store.ts:140-143"
+      - "src/create-entity-store.ts:170-175"
+      - "src/create-entity-store.ts:216-221"
+      - "src/create-entity-store.ts:240-243"
+    evidence:
+      - "src/create-entity-store.test.ts:150"
+    status: implemented
+    failure: "No direct test asserts that a preloaded list survives a failed create/update/delete."
+
+  - id: SURE-STATE-104
+    title: Server-first refetch failure is explicitly unconverged
+    statement: >-
+      If a server-first mutation succeeds but its follow-up fetch fails, the
+      store does not apply the mutation locally; it reports the fetch error and
+      rejects. The server may already be committed, so local state is
+      explicitly unconverged until a later successful fetch.
+    type: safety
+    enforcement:
+      - "src/create-entity-store.ts:133-136"
+      - "src/create-entity-store.ts:164-166"
+      - "src/create-entity-store.ts:210-212"
+      - "src/create-entity-store.ts:235-237"
+    evidence: []
+    status: implemented
+    failure: "Local cache is stale after a committed write; caller must retry fetch. No pending/dirty marker exists."
+
+  - id: SURE-STATE-105
+    title: Fetch replaces the list and selection is derived
+    statement: >-
+      fetch() replaces the list wholesale (no merge); selected is always
+      derived from items and selectedId; a failed fetch never writes an empty
+      list.
+    type: safety
+    enforcement:
+      - "src/create-entity-store.ts:95-107"
+      - "src/create-entity-store.ts:316-319"
+    evidence:
+      - "src/create-entity-store.test.ts:52"
+      - "src/create-entity-store.test.ts:68"
+      - "src/create-entity-store.test.ts:150"
+    status: tested
+    failure: "A failed fetch sets error and rejects while preserving the previous items."
+
+  - id: SURE-STATE-106
+    title: Per-entity generation fencing
+    statement: >-
+      Per-entity mutation generations drop a late update/updateField response or
+      error when a newer local mutation or push already claimed that entity;
+      reset() invalidates in-flight work.
+    type: safety
+    enforcement:
+      - "src/create-entity-store.ts:35-61"
+      - "src/create-entity-store.ts:147-175"
+      - "src/create-entity-store.ts:182-221"
+      - "src/create-entity-store.ts:296-301"
+    evidence:
+      - "src/field-mutations.test.ts:107"
+      - "src/field-mutations.test.ts:177"
+      - "src/field-mutations.test.ts:193"
+      - "src/field-mutations.test.ts:212"
+    status: tested
+    failure: "An older response wins, or a stale error replaces the current error."
+
+  - id: SURE-STATE-107
+    title: Strategy contract is a consumer obligation
+    statement: >-
+      client-first is only valid for a single writer; it converges to the API
+      response, not necessarily the server's post-mutation state, and therefore
+      does not satisfy server authority under concurrent writers.
+      Shared/collaborative entities MUST use server-first. The library does not
+      detect a second writer.
+    type: safety
+    enforcement:
+      - "docs/INVARIANTS.md:5.1"
+    evidence:
+      - "README.md:105-127"
+    status: specified
+    failure: "Two writers on a client-first store can silently lose an update; no conflict is raised."
+
+  - id: SURE-STATE-201
+    title: Version fencing is opt-in and selector-driven
+    statement: >-
+      Version fencing is active only when versioning is true; versionSelector
+      (default e => e.version) is the sole source, and a missing or undefined
+      version is never compared.
+    type: safety
+    enforcement:
+      - "src/create-entity-store.ts:23-26"
+      - "src/create-entity-store.ts:63-84"
+    evidence:
+      - "src/field-mutations.test.ts:56"
+      - "src/field-mutations.test.ts:165"
+    status: tested
+    failure: "With versioning off, stale writes and pushes overwrite newer cached rows."
+
+  - id: SURE-STATE-202
+    title: Stale client-first writes and pushes are fenced
+    statement: >-
+      A client-first response or push whose version is strictly older than the
+      cached version must not overwrite the cached row.
+    type: safety
+    enforcement:
+      - "src/create-entity-store.ts:77-84"
+      - "src/create-entity-store.ts:155-163"
+      - "src/create-entity-store.ts:201-209"
+      - "src/create-entity-store.ts:270-276"
+    evidence:
+      - "src/field-mutations.test.ts:129"
+      - "src/field-mutations.test.ts:140"
+      - "src/field-mutations.test.ts:151"
+    status: tested
+    failure: "Cached row is downgraded to an older version."
+
+  - id: SURE-STATE-203
+    title: Equal and mixed-version semantics
+    statement: >-
+      Equal versions are not rejected as stale (reapplying the same payload is
+      idempotent); mixed version types (number vs string) are not compared
+      rather than guessed; string comparison is lexicographic.
+    type: safety
+    enforcement:
+      - "src/create-entity-store.ts:77-84"
+    evidence: []
+    status: implemented
+    failure: "A mixed-type comparison could incorrectly accept or reject a row."
+
+  - id: SURE-STATE-204
+    title: ConflictError shape
+    statement: >-
+      ConflictError has name ConflictError, code CONFLICT, statusCode 409, and a
+      non-empty message; versionWhere emits "version = <numeric>" from
+      getVersion.
+    type: compat
+    enforcement:
+      - "src/version-stamp.ts:44-59"
+    evidence: []
+    status: implemented
+    failure: "Callers cannot map a conflict to an HTTP 409 or a stable code."
+
+  - id: SURE-STATE-205
+    title: Conflicts are distinguishable at the store boundary
+    statement: >-
+      A caller must be able to distinguish a version conflict from
+      transport/validation failure at the store boundary, and a stale write
+      response must not resolve as an ordinary success.
+    type: safety
+    enforcement: []
+    evidence: []
+    status: specified
+    failure: >-
+      Store copies only err.message, and a stale response resolves normally.
+      Callers see an empty or generic error string and cannot retry/refresh
+      selectively.
+
+  - id: SURE-STATE-206
+    title: updateField sends the cached version
+    statement: >-
+      updateField sends the cached version as expectedVersion to a dedicated
+      endpoint (config-level first, then api.updateField), and undefined when
+      versioning is off or the row is absent.
+    type: safety
+    enforcement:
+      - "src/create-entity-store.ts:182-197"
+    evidence:
+      - "src/field-mutations.test.ts:56"
+      - "src/field-mutations.test.ts:69"
+      - "src/field-mutations.test.ts:81"
+    status: tested
+    failure: "Server receives no expected version and cannot reject a lost update."
+
+  - id: SURE-STATE-207
+    title: Versions are monotonic and server-owned
+    statement: >-
+      Version numbers are server-owned and monotonically increasing per entity;
+      this library never invents, increments, or persists them. getVersion
+      coerces numeric strings via parseInt, so non-numeric string versions
+      become 0.
+    type: safety
+    enforcement:
+      - "src/version-stamp.ts:6-14"
+    evidence: []
+    status: specified
+    failure: "stampFor on a non-numeric string version produces version 0, which can overwrite a newer row."
+
+  - id: SURE-STATE-301
+    title: Fetch failure preserves last-known state
+    statement: >-
+      A failed fetch preserves the last known items, sets isLoading false, sets
+      a non-empty error (err.message or stable "Failed to fetch <name>"), and
+      rejects; it never silently empties the store.
+    type: safety
+    enforcement:
+      - "src/create-entity-store.ts:95-107"
+      - "src/create-entity-store.ts:43-45"
+    evidence:
+      - "src/create-entity-store.test.ts:150"
+    status: implemented
+    failure: "Store shows an empty list or a stale error without rejecting."
+
+  - id: SURE-STATE-302
+    title: Latest fetch wins
+    statement: >-
+      Only the newest fetch() may commit; an older fetch that resolves or
+      rejects after a newer one started is ignored.
+    type: safety
+    enforcement:
+      - "src/create-entity-store.ts:96"
+      - "src/create-entity-store.ts:100-104"
+    evidence: []
+    status: implemented
+    failure: "An older list response overwrites a newer one."
+
+  - id: SURE-STATE-303
+    title: fetchById re-fetches the list
+    statement: >-
+      fetchById(id) calls api.getById(id) and then a full fetch(); the
+      single-entity response is never trusted as the list.
+    type: safety
+    enforcement:
+      - "src/create-entity-store.ts:109-121"
+    evidence: []
+    status: implemented
+    failure: "A single-entity response is merged into an inconsistent list."
+
+  - id: SURE-STATE-304
+    title: Fetch cannot clobber a newer mutation
+    statement: >-
+      A fetch that began before a successful mutation must not overwrite that
+      mutation's newer local result with an older server snapshot.
+    type: safety
+    enforcement: []
+    evidence: []
+    status: specified
+    failure: >-
+      Confirmed: fetchGen fences fetch-vs-fetch only. A slow list snapshot can
+      replace a newer client-first update.
+
+  - id: SURE-STATE-401
+    title: Push event application semantics
+    statement: >-
+      applyPushEvent applies created by prepending, updated by replacing the
+      matching row (version-fenced), and deleted by removing the row and
+      clearing selectedId when it matches.
+    type: safety
+    enforcement:
+      - "src/create-entity-store.ts:254-294"
+    evidence:
+      - "src/field-mutations.test.ts:151"
+    status: implemented
+    failure: "A push is ignored or corrupts selection; created/deleted paths are untested."
+
+  - id: SURE-STATE-402
+    title: Duplicate created pushes are idempotent
+    statement: >-
+      Re-delivery of the same created event (or a reconnect replay) must not
+      create a duplicate row; an entity id is unique in items.
+    type: safety
+    enforcement: []
+    evidence: []
+    status: specified
+    failure: "Confirmed: created always prepends. Two deliveries of the same entity produce two rows."
+
+  - id: SURE-STATE-403
+    title: Update/delete idempotence and arrival ordering
+    statement: >-
+      With versioning on, updated and deleted are idempotent for the same
+      entity/version; events are applied synchronously in transport arrival
+      order; version fencing, not sequence numbers, rejects stale updates. With
+      versioning off, arrival order wins.
+    type: safety
+    enforcement:
+      - "src/create-entity-store.ts:254-294"
+      - "src/websocket.ts:126-133"
+    evidence:
+      - "src/field-mutations.test.ts:151"
+    status: implemented
+    failure: "Out-of-order delivery applies an older row when versioning is off."
+
+  - id: SURE-STATE-404
+    title: Reconnect cannot duplicate or reorder mutations
+    statement: >-
+      A reconnect must not duplicate or reorder mutations; if the server can
+      replay, the client must deduplicate by event id or resync to a server
+      snapshot.
+    type: safety
+    enforcement: []
+    evidence: []
+    status: specified
+    failure: "No event id, resume token, or snapshot resync exists; replay duplicates created rows."
+
+  - id: SURE-STATE-405
+    title: Gaps have a defined recovery
+    statement: >-
+      A gap (disconnect, malformed burst, or unknown sequence) has a defined
+      recovery: fetch the authoritative list before presenting the cache as
+      current.
+    type: safety
+    enforcement: []
+    evidence: []
+    status: specified
+    failure: "Store presents a stale cache after reconnect until an unrelated push or manual fetch."
+
+  - id: SURE-STATE-406
+    title: No access token in the WebSocket URL
+    statement: >-
+      Access tokens must never be placed in a WebSocket URL/query string
+      (proxy logs, browser history, referrers).
+    type: security
+    enforcement: []
+    evidence:
+      - "src/websocket.ts:111-112"
+    status: specified
+    failure: "Confirmed: ?token=<access token> is appended on every connect and reconnect."
+
+  - id: SURE-STATE-407
+    title: Malformed frames and subscriber errors are isolated
+    statement: >-
+      A malformed frame, missing entityType, or thrown subscriber is dropped
+      without mutating store state or breaking other subscribers.
+    type: safety
+    enforcement:
+      - "src/websocket.ts:83-103"
+      - "src/websocket.ts:126-133"
+    evidence: []
+    status: implemented
+    failure: "One bad frame or handler aborts dispatch for other handlers."
+
+  - id: SURE-STATE-408
+    title: WebSocket lifecycle and backoff are bounded
+    statement: >-
+      Status transitions are connecting -> connected -> disconnected -> failed;
+      reconnect delay is reconnectDelay * 1.5^n; the default cap is 10 attempts
+      (0 = unlimited); disconnect() is terminal and clears the pending timer.
+    type: liveness
+    enforcement:
+      - "src/websocket.ts:73-76"
+      - "src/websocket.ts:135-176"
+    evidence: []
+    status: implemented
+    failure: "Unbounded retries, a leaked timer, or a reconnect after manual disconnect."
+
+  - id: SURE-STATE-409
+    title: Superseded mutations clear loading
+    statement: >-
+      When a push supersedes an in-flight mutation, the mutation's early return
+      must still settle isLoading=false.
+    type: liveness
+    enforcement: []
+    evidence: []
+    status: specified
+    failure: "Confirmed: early return skips setState, so isLoading stays true indefinitely."
+
+  - id: SURE-STATE-501
+    title: Offline mutations are prohibited
+    statement: >-
+      Every mutation calls the EntityApi directly; a network/offline failure
+      rejects, sets error, and leaves items unchanged. There is no queue and no
+      local-first apply.
+    type: safety
+    enforcement:
+      - "src/create-entity-store.ts:123-244"
+    evidence:
+      - "src/create-entity-store.test.ts:150"
+    status: implemented
+    failure: "A caller assumes an offline write succeeded; it did not, and no outbox exists to retry it."
+
+  - id: SURE-STATE-502
+    title: No durable cache or outbox
+    statement: >-
+      The store holds no durable cache, outbox, or write log; a page reload
+      starts from items [] and must fetch(). Offline reads therefore survive
+      only within the live in-memory store.
+    type: safety
+    enforcement:
+      - "src/create-entity-store.ts:28-33"
+    evidence:
+      - "src/no-runtime-deps.test.ts:54-60"
+    status: implemented
+    failure: "Caller expects prefs/entities to survive reload without a fetch; they do not."
+
+  - id: SURE-STATE-503
+    title: Last-known reads survive in-memory fetch failure
+    statement: >-
+      After a failed fetch, last-known items remain readable in memory and are
+      never replaced by []; writes remain prohibited until the API succeeds.
+    type: safety
+    enforcement:
+      - "src/create-entity-store.ts:47-49"
+      - "src/create-entity-store.ts:102-106"
+    evidence: []
+    status: implemented
+    failure: "Failed fetch empties the cache or allows an offline write."
+
+  - id: SURE-STATE-504
+    title: Local-first hosts map authority explicitly
+    statement: >-
+      A local-first host (for example sure-mail's SQLite core) makes its local
+      core the authority by putting it behind EntityApi and using server-first;
+      that is an authority mapping, not offline sync, and this library performs
+      no reconcile.
+    type: compat
+    enforcement:
+      - "docs/INVARIANTS.md:5.5"
+    evidence:
+      - "sure-mail/packages/ui/src/store/stores.ts:1-31"
+    status: specified
+    failure: "A host labels itself offline-capable but has no queue; writes fail when the core is unreachable."
+
+  - id: SURE-STATE-601
+    title: Token refresh is single-flight
+    statement: >-
+      Concurrent getAccessToken()/refreshNow() calls share one in-flight
+      refresh promise; a successful refresh writes the new pair once.
+    type: safety
+    enforcement:
+      - "src/auth.ts:79"
+      - "src/auth.ts:104-134"
+    evidence: []
+    status: implemented
+    failure: "A refresh storm issues duplicate refresh calls and races token rotation."
+
+  - id: SURE-STATE-602
+    title: Refresh failure clears tokens
+    statement: >-
+      A refresh failure clears tokens, emits expired, and rejects with "Token
+      refresh failed"; no stale access token is returned afterwards.
+    type: security
+    enforcement:
+      - "src/auth.ts:108-133"
+    evidence: []
+    status: implemented
+    failure: "An expired token keeps being used after a failed refresh."
+
+  - id: SURE-STATE-603
+    title: Tokens are never logged or persisted by the manager
+    statement: >-
+      TokenManager never logs, serializes, or persists tokens; it only calls the
+      caller's getTokens/setTokens/clearTokens.
+    type: security
+    enforcement:
+      - "src/auth.ts:69-149"
+    evidence: []
+    status: implemented
+    failure: "Tokens leak into console/telemetry or a storage backend chosen by the library."
+
+  - id: SURE-STATE-604
+    title: Invalidate fences writes and can be followed by a new login
+    statement: >-
+      invalidate() clears tokens and prevents an already in-flight refresh from
+      writing tokens afterwards; after a new login, an explicit refreshNow()
+      must work again (not stay permanently cancelled).
+    type: safety
+    enforcement:
+      - "src/auth.ts:80"
+      - "src/auth.ts:119"
+      - "src/auth.ts:136-140"
+    evidence: []
+    status: specified
+    failure: "Confirmed: cancelled is never reset, so refresh after a new login silently skips setTokens forever."
+
+  - id: SURE-STATE-605
+    title: Auth status listeners are isolated
+    statement: >-
+      A throwing status listener must not abort a refresh or prevent token
+      rotation; listeners are isolated.
+    type: liveness
+    enforcement: []
+    evidence: []
+    status: specified
+    failure: "A listener throw during notify('refreshing') aborts before setTokens; a throw after setTokens is caught and clears the fresh pair."
+
+  - id: SURE-STATE-606
+    title: Cookie flags are explicit and cookies are not a secret store
+    statement: >-
+      Cookie writes set explicit path, max-age, SameSite, and Secure when
+      requested; Secure defaults to false and the store is not a secret store.
+    type: security
+    enforcement:
+      - "src/cookie-store.ts:26-41"
+      - "src/cookie-store.ts:105-117"
+    evidence: []
+    status: implemented
+    failure: "A production cookie is written without Secure; a token is stored in JS-readable state."
+
+  - id: SURE-STATE-607
+    title: Password hashing and login rate limiting
+    statement: >-
+      createSimpleAuth hashes with scrypt plus a per-user random salt, verifies
+      with timingSafeEqual, and rate-limits login attempts (maxAttempts,
+      windowMs, banMs).
+    type: security
+    enforcement:
+      - "src/auth-builtin.ts:42-53"
+      - "src/auth-builtin.ts:84-97"
+    evidence:
+      - "src/auth-builtin.test.ts:5"
+      - "src/auth-builtin.test.ts:21"
+      - "src/auth-builtin.test.ts:54"
+    status: tested
+    failure: "Plaintext or fast-hash passwords; unlimited credential guessing."
+
+  - id: SURE-STATE-608
+    title: Auth events carry no raw tokens
+    statement: >-
+      Auth audit events must not contain raw session tokens, passwords, or
+      hashes; consumers may forward events to telemetry.
+    type: security
+    enforcement: []
+    evidence:
+      - "src/auth-builtin.ts:152"
+    status: specified
+    failure: "Confirmed: auth:session_expired emits the raw token to every listener."
+
+  - id: SURE-STATE-609
+    title: withAuth denial fails closed
+    statement: >-
+      withAuth denial performs no mutation, leaves the underlying store
+      unchanged, and reports the denial through error/auth:denied.
+    type: safety
+    enforcement:
+      - "src/auth-store.ts:11-25"
+      - "src/auth-store.ts:28-74"
+    evidence:
+      - "src/auth-store.test.ts:17"
+      - "src/auth-store.test.ts:32"
+      - "src/auth-store.test.ts:41"
+      - "src/auth-store.test.ts:70"
+    status: tested
+    failure: "A denied write reaches the API or mutates the cache."
+
+  - id: SURE-STATE-610
+    title: withAuth preserves live reads and rejects denial
+    statement: >-
+      withAuth must preserve the live EntityStore read surface (items,
+      isLoading, error, selected) and reject denied writes rather than
+      resolving undefined.
+    type: compat
+    enforcement: []
+    evidence: []
+    status: specified
+    failure: "Confirmed at runtime: object spread snapshots getters (items frozen at creation), and denials resolve undefined."
+
+  - id: SURE-STATE-611
+    title: SimpleAuth sessions are bounded and cleaned
+    statement: >-
+      The SimpleAuth session map is bounded by expiry and cleaned without
+      caller action; expired sessions are not returned.
+    type: safety
+    enforcement:
+      - "src/auth-builtin.ts:27-40"
+      - "src/auth-builtin.ts:147-156"
+    evidence: []
+    status: specified
+    failure: "Memory grows with every login; expired sessions remain until cleanup() is called manually."
+
+  - id: SURE-STATE-701
+    title: Inspector history is bounded
+    statement: >-
+      The inspector keeps at most 200 action records (FIFO) and returns at most
+      the last 20 in dump().recentActions.
+    type: liveness
+    enforcement:
+      - "src/inspector.ts:79"
+      - "src/inspector.ts:95-96"
+      - "src/inspector.ts:133"
+    evidence: []
+    status: implemented
+    failure: "A long-lived inspector grows without bound or returns more than 20 recent rows."
+
+  - id: SURE-STATE-702
+    title: Action detail is size-bounded
+    statement: >-
+      Every recorded field is size-bounded: action detail is at most 200
+      characters and timestamps/durations are finite; no unbounded error
+      message or entity id is retained.
+    type: liveness
+    enforcement:
+      - "src/inspector.ts:146"
+      - "src/inspector.ts:156"
+      - "src/inspector.ts:159"
+    evidence: []
+    status: specified
+    failure: "Confirmed: create detail is sliced to 200, but error detail and id=${id} are unbounded."
+
+  - id: SURE-STATE-703
+    title: No PII or secrets in debug surfaces
+    statement: >-
+      Action records, metrics labels, and logs contain no PII or secrets
+      (entity payloads, emails, tokens, auth headers).
+    type: security
+    enforcement: []
+    evidence:
+      - "src/inspector.ts:156"
+      - "src/logger.ts:87"
+    status: specified
+    failure: "Create payloads and error text are recorded; logger prints full items. No redaction hook exists."
+
+  - id: SURE-STATE-704
+    title: Inspector report metadata is accurate
+    statement: >-
+      inspector.dump() metadata is accurate: entity is the configured store
+      name, sync the configured strategy, versioning the configured flag.
+    type: compat
+    enforcement: []
+    evidence:
+      - "src/inspector.ts:119-135"
+      - "src/inspector.ts:144"
+    status: specified
+    failure: "Confirmed: sync/versioning are hardcoded, entity uses constructor name, and entityName is always 'entity'."
+
+  - id: SURE-STATE-705
+    title: Metrics memory is bounded
+    statement: >-
+      Metrics memory is bounded independently of request volume: histogram
+      sample arrays have a fixed cap and label cardinality is bounded or
+      documented.
+    type: liveness
+    enforcement:
+      - "src/instrumentation.ts:40-72"
+    evidence: []
+    status: specified
+    failure: "Confirmed: observe() appends forever; counters/gauges/labels accept unbounded keys."
+
+  - id: SURE-STATE-706
+    title: Prometheus output is valid and correctly labelled
+    statement: >-
+      Prometheus output escapes label values, emits one HELP/TYPE per metric
+      family, and uses correct units (_seconds values are seconds, gauges
+      report real values).
+    type: compat
+    enforcement:
+      - "src/instrumentation.ts:85-133"
+      - "src/instrumentation.ts:158-163"
+    evidence: []
+    status: specified
+    failure: "Values are unescaped, HELP repeats per label set, ms is labelled _duration_seconds, and the items gauge is always 0."
+
+  - id: SURE-STATE-707
+    title: OTel spans carry no PII
+    statement: >-
+      OTel span attributes contain no PII/secrets and mark failures;
+      sure-state.detail is either omitted or redacted.
+    type: security
+    enforcement:
+      - "src/instrumentation.ts:210-220"
+    evidence: []
+    status: specified
+    failure: "Confirmed: detail (possible create payload/error) is set on the span; failure status is not set."
+
+  - id: SURE-STATE-708
+    title: Agent tools are read-only
+    statement: >-
+      Agent tools are read-only: no handler mutates a store, inspector, metrics
+      collector, or cookie.
+    type: safety
+    enforcement:
+      - "src/agent-tools.ts:34-165"
+    evidence:
+      - "src/agent-tools.test.ts:66"
+      - "src/agent-tools.test.ts:87"
+      - "src/agent-tools.test.ts:112"
+    status: implemented
+    failure: "An agent tool can change application state without an explicit action contract."
+
+  - id: SURE-STATE-709
+    title: Agent tool output is bounded
+    statement: >-
+      Agent tool output is bounded: get_store_state must not return an unbounded
+      item list, and limit is clamped to the inspector bound.
+    type: liveness
+    enforcement:
+      - "src/agent-tools.ts:64-101"
+    evidence: []
+    status: specified
+    failure: "Confirmed: get_store_state returns every item; limit is unbounded and accepts negatives."
+
+  - id: SURE-STATE-801
+    title: MCP tool set and schemas are stable
+    statement: >-
+      The tool set is exactly list_stores, get_store_state, get_action_history,
+      dump_report, get_metrics, with stable names.
+    type: compat
+    enforcement:
+      - "src/agent-tools.ts:37-163"
+    evidence:
+      - "src/agent-tools.test.ts:143"
+    status: tested
+    failure: "A renamed/removed tool breaks existing MCP clients."
+
+  - id: SURE-STATE-802
+    title: Unknown methods and tools fail closed
+    statement: >-
+      Unknown JSON-RPC methods fail closed with -32601; unknown tool names fail
+      closed with -32601; no unknown handler is invoked.
+    type: security
+    enforcement:
+      - "src/create-mcp-server.ts:109-113"
+      - "src/create-mcp-server.ts:136-138"
+    evidence:
+      - "src/agent-tools.test.ts:200"
+    status: implemented
+    failure: "Harness falls through to a default handler or executes an unintended tool."
+
+  - id: SURE-STATE-803
+    title: Calls before initialize fail closed
+    statement: >-
+      tools/list and tools/call before initialize fail closed with -32000 and do
+      not execute a handler.
+    type: security
+    enforcement:
+      - "src/create-mcp-server.ts:84-107"
+    evidence: []
+    status: implemented
+    failure: "A tool runs before the protocol handshake completes."
+
+  - id: SURE-STATE-804
+    title: MCP error shape is stable
+    statement: >-
+      MCP errors have a stable { code: number, message: string } shape; no stack
+      trace, secret, or unbounded payload is returned.
+    type: compat
+    enforcement:
+      - "src/create-mcp-server.ts:52-54"
+      - "src/create-mcp-server.ts:126-132"
+    evidence: []
+    status: implemented
+    failure: "Clients cannot parse an error, or internal paths/data leak in message."
+
+  - id: SURE-STATE-805
+    title: Parse errors return -32700
+    statement: >-
+      Malformed JSON produces JSON-RPC -32700 (id null), not silence.
+    type: compat
+    enforcement:
+      - "src/create-mcp-server.ts:57-62"
+    evidence: []
+    status: specified
+    failure: "Confirmed: parse errors are swallowed; the client waits until timeout."
+
+  - id: SURE-STATE-806
+    title: Notifications never receive a response
+    statement: >-
+      Notifications (no id) never receive a response, including unknown
+      methods.
+    type: compat
+    enforcement:
+      - "src/create-mcp-server.ts:64-138"
+    evidence: []
+    status: specified
+    failure: "Confirmed: unknown notifications respond with an object lacking id, which is invalid JSON-RPC."
+
+  - id: SURE-STATE-807
+    title: Tool arguments are schema-validated
+    statement: >-
+      tools/call validates arguments against the declared inputSchema and
+      returns a structured tool error (isError) rather than a protocol error for
+      bad input.
+    type: safety
+    enforcement:
+      - "src/create-mcp-server.ts:108-133"
+    evidence: []
+    status: specified
+    failure: "Handlers cast raw args; a bad shape throws and becomes -32603, bypassing the tool error contract."
+
+  - id: SURE-STATE-901
+    title: Zero runtime dependencies
+    statement: >-
+      The package ships zero runtime dependencies; only an optional React peer
+      exists for the devtools subpath.
+    type: compat
+    enforcement:
+      - "package.json:47-60"
+    evidence:
+      - "src/no-runtime-deps.test.ts:27"
+      - "src/no-runtime-deps.test.ts:39"
+    status: tested
+    failure: "A runtime dependency makes the package unusable in the stack's dependency-free clients."
+
+  - id: SURE-STATE-902
+    title: The core subpath is Node-free
+    statement: >-
+      @shing.wong/sure-state/core exports the store surface and its module graph
+      contains no Node builtins.
+    type: compat
+    enforcement:
+      - "src/core.ts:17-29"
+    evidence:
+      - "src/no-runtime-deps.test.ts:49"
+      - "src/no-runtime-deps.test.ts:54"
+      - "src/no-runtime-deps.test.ts:62"
+    status: tested
+    failure: "A browser bundle fails to resolve node: or throws at import time."
+
+  - id: SURE-STATE-903
+    title: The store is SSR-safe
+    statement: >-
+      createEntityStore is SSR-safe: constructing, fetching, subscribing, and
+      applying push events touch no window, document, timer, or storage API.
+    type: compat
+    enforcement:
+      - "src/create-entity-store.ts"
+      - "src/store.ts"
+    evidence: []
+    status: implemented
+    failure: "Server rendering throws ReferenceError for window/document."
+
+  - id: SURE-STATE-904
+    title: WebSocket client is browser-only
+    statement: >-
+      createWebSocketClient requires a global WebSocket and timers; it must not
+      be constructed during SSR. Constructing it where WebSocket is absent falls
+      into the reconnect loop.
+    type: compat
+    enforcement:
+      - "src/websocket.ts:105-162"
+      - "src/websocket.ts:189-190"
+    evidence: []
+    status: specified
+    failure: "SSR hangs or leaks reconnect timers instead of failing clearly."
+
+  - id: SURE-STATE-905
+    title: All client APIs have a browser-safe subpath
+    statement: >-
+      Every browser-safe client API (including WebSocket and cookie stores) is
+      reachable from a subpath that statically imports no Node builtins; the
+      full entry is Node-only.
+    type: compat
+    enforcement:
+      - "src/index.ts:5-16"
+      - "src/core.ts:17-29"
+    evidence: []
+    status: specified
+    failure: "Confirmed: /core omits WebSocket/cookie, while the full entry statically imports node:crypto (and dynamically readline)."
+
+  - id: SURE-STATE-906
+    title: Strict TypeScript, ESM, Node 20 floor
+    statement: >-
+      TypeScript compiles under strict plus noUncheckedIndexedAccess; output is
+      ESM, engines.node is >=20, and sideEffects is false.
+    type: compat
+    enforcement:
+      - "tsconfig.json:10-13"
+      - "package.json:6"
+      - "package.json:15-19"
+    evidence:
+      - ".github/workflows/ci.yml:35-39"
+    status: tested
+    failure: "Loose types or CJS output breaks consumers; CI lint/build fails."
+
+  - id: SURE-STATE-1001
+    title: Action ids are per-store and reproducible
+    statement: >-
+      Action ids are monotonic and reproducible for the same per-store event
+      sequence (no cross-store/global counter).
+    type: determinism
+    enforcement:
+      - "src/inspector.ts:58-62"
+    evidence: []
+    status: specified
+    failure: "Confirmed: a module-global counter is shared by all inspectors, so ids depend on unrelated stores."
+
+  - id: SURE-STATE-1002
+    title: State transitions are deterministic
+    statement: >-
+      For a fixed ordered event sequence (fetch/mutation/push/reset), the
+      resulting items, versions, generations, and error state are
+      deterministic.
+    type: determinism
+    enforcement:
+      - "src/create-entity-store.ts"
+    evidence:
+      - "src/field-mutations.test.ts:107"
+      - "src/field-mutations.test.ts:177"
+      - "src/field-mutations.test.ts:212"
+    status: tested
+    failure: "Randomness or ambient time changes the resulting cache for the same events."
+
+  - id: SURE-STATE-1003
+    title: Metrics output is byte-stable
+    statement: >-
+      Metrics output is byte-stable for the same observations: metric families
+      sorted, labels escaped and sorted by code point (not locale), quantiles
+      deterministic.
+    type: determinism
+    enforcement:
+      - "src/instrumentation.ts:46-53"
+      - "src/instrumentation.ts:95-133"
+    evidence: []
+    status: specified
+    failure: "Map insertion order and localeCompare vary output between runs/hosts."
+
+  - id: SURE-STATE-1004
+    title: Version stamps increase monotonically
+    statement: >-
+      Version stamps increase monotonically per entity under the server's
+      compare-and-set; this library never decrements or reuses a version.
+    type: determinism
+    enforcement:
+      - "src/version-stamp.ts"
+    evidence: []
+    status: specified
+    failure: "A client-side helper fabricates a version and overwrites a newer entity."
+
+  - id: SURE-STATE-1005
+    title: Wall-clock fields are outside determinism claims
+    statement: >-
+      Wall-clock fields (timestamp, durationMs, metric observations) are
+      excluded from determinism claims; only ids and state transitions are
+      reproducible.
+    type: determinism
+    enforcement:
+      - "docs/INVARIANTS.md:5.10"
+    evidence:
+      - "src/inspector.ts:91-93"
+    status: implemented
+    failure: "A test compares timestamps and becomes flaky."
+
+open_items:
+  - id: OPEN-STATE-001
+    question: "Add an optional outbox/local-first adapter, or keep offline strictly prohibited? Decision now: prohibited; adding a queue is a new part."
+    owner: "sure-state"
+    due: 2026-12-15
+  - id: OPEN-STATE-002
+    question: "What server contract provides WS resume/gap detection (event id, epoch, snapshot)?"
+    owner: "sure-state + server owners"
+    due: 2026-12-15
+  - id: OPEN-STATE-003
+    question: "How should browsers authenticate WS if not via URL (subprotocol, first frame, cookie)?"
+    owner: "sure-state"
+    due: 2026-12-15
+  - id: OPEN-STATE-004
+    question: "Define stable store-level error codes (CONFLICT, TRANSPORT, VALIDATION, UNAUTHORIZED)."
+    owner: "sure-state"
+    due: 2026-12-15
+  - id: OPEN-STATE-005
+    question: "Add a redaction hook shared by inspector, logger, metrics labels, and OTel."
+    owner: "sure-state"
+    due: 2026-01-15
+  - id: OPEN-STATE-006
+    question: "Bound histogram samples (count cap or reservoir) and fix metric units/escaping."
+    owner: "sure-state"
+    due: 2026-01-15
+  - id: OPEN-STATE-007
+    question: "Make withAuth a live proxy and reject denials instead of returning undefined."
+    owner: "sure-state"
+    due: 2026-12-15
+  - id: OPEN-STATE-008
+    question: "Add a browser-safe subpath exporting WebSocket/cookie without Node builtins."
+    owner: "sure-state"
+    due: 2026-01-15
+  - id: OPEN-STATE-009
+    question: "Remove raw token from auth:session_expired; decide whether emails belong in events."
+    owner: "sure-state"
+    due: 2026-12-15
+  - id: OPEN-STATE-010
+    question: "Make inspector ids per-store and clocks injectable for reproducible tests."
+    owner: "sure-state"
+    due: 2026-01-15
+  - id: OPEN-STATE-011
+    question: "Decide how server-first reconciles a committed mutation whose refetch failed (retry, dirty, pending)."
+    owner: "sure-state"
+    due: 2026-01-15
+  - id: OPEN-STATE-012
+    question: "Deduplicate created pushes by entity id or require a server event id."
+    owner: "sure-state"
+    due: 2026-12-15
