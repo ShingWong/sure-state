@@ -5,7 +5,7 @@ version: 1
 part: sure-state
 project: <sure-state checkout>
 spec: docs/INVARIANTS.md
-package_version: 0.1.10
+package_version: 0.2.0
 license: MIT
 brain: sure-state
 offline_decision: prohibited
@@ -969,6 +969,156 @@ invariants:
       - "src/inspector.ts:91-93"
     status: implemented
     failure: "A test compares timestamps and becomes flaky."
+
+  - id: SURE-STATE-1101
+    title: SQL session store never persists raw tokens
+    statement: >-
+      createSqlSessionStore hashes tokens with SHA-256 for lookup, never stores
+      the raw token, upserts/deletes/cleans expired rows, and supports ?/$
+      placeholders and validated table names; MemorySessionStore remains the
+      default for createSimpleAuth.
+    type: safety
+    enforcement:
+      - "src/session-store.ts"
+      - "src/auth-builtin.ts"
+    evidence:
+      - "src/session-store.test.ts"
+    status: tested
+    failure: "Raw session tokens appear in SQL parameters or stored JSON; lookup or cleanup misbehaves across dialects."
+
+  - id: SURE-STATE-1102
+    title: Scoped can() context remains backward-compatible
+    statement: >-
+      AuthAdapter.can(identity, action, entity?, context?) accepts AuthContext
+      (companyId, resource, amountMinor, creatorId) while remaining
+      source-compatible with three-argument implementations; withAuth forwards
+      optional resource and getContext hooks.
+    type: compat
+    enforcement:
+      - "src/auth-types.ts"
+      - "src/auth-builtin.ts"
+      - "src/auth-store.ts"
+    evidence:
+      - "src/auth-store.test.ts"
+      - "src/rbac.test.ts"
+    status: tested
+    failure: "Existing three-argument adapters stop compiling or withAuth cannot supply scope."
+
+  - id: SURE-STATE-1103
+    title: Hierarchical RBAC fails closed
+    statement: >-
+      createRbacPolicy resolves transitive role inheritance, matches
+      exact/list/wildcard actions/resources, lets explicit deny override
+      allow, defaults to deny, and rejects unknown parents, inheritance cycles,
+      unknown SoD roles, and throwing predicates by failing closed.
+    type: safety
+    enforcement:
+      - "src/rbac.ts"
+    evidence:
+      - "src/rbac.test.ts"
+    status: tested
+    failure: "A malformed policy grants access or silently ignores a deny/inheritance error."
+
+  - id: SURE-STATE-1104
+    title: RBAC company, amount, and creator scoping
+    statement: >-
+      RBAC rules enforce company scope (rule companyId and
+      identity.companyRoles[companyId]), minor-unit amount bounds, and creator
+      self/other constraints; missing or unparseable scope fails closed.
+    type: safety
+    enforcement:
+      - "src/rbac.ts"
+    evidence:
+      - "src/rbac.test.ts"
+    status: tested
+    failure: "A cross-company, over-limit, self-approval, or unscoped check is allowed."
+
+  - id: SURE-STATE-1105
+    title: Separation of Duties denies conflicting roles or duties
+    statement: >-
+      SoD rules deny mutually exclusive held roles and conflicting duties
+      (role-based and permission-based SoD).
+    type: security
+    enforcement:
+      - "src/rbac.ts"
+    evidence:
+      - "src/rbac.test.ts"
+    status: tested
+    failure: "One identity can hold or exercise both sides of a conflicting duty."
+
+  - id: SURE-STATE-1106
+    title: TOTP conforms to RFC 6238
+    statement: >-
+      TOTP matches RFC 6238 Appendix B SHA-1 vectors, supports SHA-256/SHA-512
+      and custom period/digits, verifies in constant time only within the drift
+      window, and rejects malformed codes.
+    type: security
+    enforcement:
+      - "src/mfa.ts"
+    evidence:
+      - "src/mfa.test.ts"
+    status: tested
+    failure: "Codes do not match RFC vectors or verification accepts malformed/out-of-window codes."
+
+  - id: SURE-STATE-1107
+    title: Recovery codes are hashed and single-use
+    statement: >-
+      Recovery codes are returned once as plaintext and stored only as salted
+      hashes; verification is constant-time and consumeRecoveryCode removes the
+      matched hash so reuse fails.
+    type: security
+    enforcement:
+      - "src/mfa.ts"
+      - "src/auth-builtin.ts"
+    evidence:
+      - "src/mfa.test.ts"
+    status: tested
+    failure: "Plaintext recovery codes are persisted or a consumed code verifies again."
+
+  - id: SURE-STATE-1108
+    title: MFA verification state is enforced on sessions
+    statement: >-
+      Session carries mfaVerified, mfaVerifiedAt, and mfaMethod; MFA-enabled
+      logins start mfaVerified false, authenticate() returns null until
+      verifyMfa() succeeds, and TOTP replay is rejected.
+    type: security
+    enforcement:
+      - "src/auth-types.ts"
+      - "src/auth-builtin.ts"
+    evidence:
+      - "src/mfa.test.ts"
+    status: tested
+    failure: "A first-factor-only session authenticates or a TOTP code can be reused."
+
+  - id: SURE-STATE-1109
+    title: Lease locks fence with monotonic tokens and 409 conflicts
+    statement: >-
+      LeaseLockManager acquire/renew/release/checkFence/assertFence use
+      monotonic fenceTokens, allow re-acquisition after expiry/release with a
+      higher token, and surface held or lost leases as LeaseConflictError
+      (ConflictError, code CONFLICT, status 409).
+    type: safety
+    enforcement:
+      - "src/lease.ts"
+    evidence:
+      - "src/lease.test.ts"
+    status: tested
+    failure: "Two owners hold one key, a stale fence token passes, or a conflict does not map to 409."
+
+  - id: SURE-STATE-1110
+    title: SQL lease acquisition is atomic and preserves fencing
+    statement: >-
+      createSqlLeaseLockStore uses one atomic INSERT ... ON CONFLICT DO UPDATE
+      ... WHERE expires_at <= now RETURNING statement, keeps released rows with
+      expires_at = 0 so fence tokens never regress, and supports ?/$ placeholders
+      and validated table names.
+    type: safety
+    enforcement:
+      - "src/lease.ts"
+    evidence:
+      - "src/lease.test.ts"
+    status: tested
+    failure: "Concurrent acquires both win, fence tokens restart after release, or placeholders/table names are unsafe."
 
 open_items:
   - id: OPEN-STATE-001

@@ -2,12 +2,58 @@ export interface Identity {
   id: string
   roles: string[]
   metadata?: Record<string, unknown>
+  /**
+   * Optional per-company role assignments. Roles listed for a company are
+   * added to the global `roles` when a check carries that `companyId`.
+   */
+  companyRoles?: Record<string, string[]>
 }
 
 export interface Session {
   identity: Identity
   token: string
   expiresAt: number
+  /**
+   * MFA verification state. `false` means the session authenticated with a
+   * first factor only and must complete `verifyMfa()` before `authenticate()`
+   * returns an identity. Non-MFA sessions are verified (`true`).
+   */
+  mfaVerified?: boolean
+  mfaVerifiedAt?: number
+  mfaMethod?: 'totp' | 'recovery'
+}
+
+/**
+ * Scoped authorization context passed to `AuthAdapter.can()`. The legacy
+ * `entity` argument remains supported; `context` carries explicit accounting
+ * scope (company, resource, minor-unit amount, resource creator).
+ */
+export interface AuthContext {
+  companyId?: string
+  resource?: string
+  amountMinor?: number | bigint | string
+  creatorId?: string
+}
+
+export interface AuthPolicyDecision {
+  allowed: boolean
+  reason: string
+  matchedRoles?: string[]
+}
+
+export interface AuthPolicy {
+  can(
+    identity: Identity,
+    action: string,
+    entity?: unknown,
+    context?: AuthContext,
+  ): boolean | Promise<boolean>
+  evaluate?(
+    identity: Identity,
+    action: string,
+    entity?: unknown,
+    context?: AuthContext,
+  ): AuthPolicyDecision
 }
 
 export interface SessionStore {
@@ -41,7 +87,7 @@ export interface AuthAdapter {
   logout(sessionToken: string): Promise<void>
   getSession(sessionToken: string): Promise<Session | null>
   authenticate(token: string): Promise<Identity | null>
-  can(identity: Identity, action: string, entity?: unknown): Promise<boolean>
+  can(identity: Identity, action: string, entity?: unknown, context?: AuthContext): Promise<boolean>
   on: <E extends AuthEventType>(event: E, handler: AuthEventHandler<E>) => () => void
   emit?: <E extends AuthEventType>(event: E, payload: AuthEventPayload[E]) => void
 }
