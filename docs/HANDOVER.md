@@ -209,3 +209,18 @@ server-first reconciliation after a failed re-fetch, and `created` dedupe.
 
 No source, test, package, or config changes. No commit, no push. `.positronic/`
 left intact and ignored. No runtime dependencies added.
+
+
+---
+
+# 0.2.0 addendum — 2026-12-15
+
+WO-2.2 added the Phase 3 host primitives as additive exports:
+`MemorySessionStore` + `createSqlSessionStore` (token-hash lookup, SQLite/
+Turso/PostgreSQL executor interface), scoped `AuthContext` on `AuthAdapter.can()`
+with hierarchical RBAC + SoD `createRbacPolicy()`, zero-dependency RFC 6238 TOTP
+MFA + single-use hashed recovery codes + `Session` MFA state, and generic
+`LeaseLockManager` with monotonic `fenceToken` and `LeaseConflictError` (409).
+`MemorySessionStore` remains the default; no runtime dependencies were added.
+Evidence: `npm test` → 104 tests across 11 files, including the new
+`session-store`, `rbac`, `mfa`, and `lease` suites.

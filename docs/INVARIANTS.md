@@ -1,7 +1,7 @@
 # sure-state — invariant spec
 
 > Status: specified
-> Owner: sure-state owner agent · Version: 0.1.10 · License: MIT
+> Owner: sure-state owner agent · Version: 0.2.0 · License: MIT
 > Depends on: none (the `sync` contract is owned here) · Consumers: `sure-factor`, `positronic-management/console`, `sure-mail`
 > Brain: `sure-state` (`positronic_* --dir <sure-state checkout>`)
 
@@ -32,8 +32,11 @@ loosening the claim.
 - **Not an HTTP client.** `EntityApi` is an adapter. Auth headers, retries,
   status-to-error mapping, and transport timeouts belong to the caller.
 - **Not an auth system of record.** `createSimpleAuth` is an in-memory,
-  single-process convenience. `createTokenManager` stores nothing; the caller
-  owns persistence.
+  single-process convenience for users/passwords; it ships an optional
+  SQL-backed `SessionStore`, RBAC/SoD policy builder, and TOTP MFA primitives
+  for single-host or reference deployments, but production identity providers
+  still own user records. `createTokenManager` stores nothing; the caller owns
+  persistence.
 - **Not a UI framework.** No React dependency in the core path; the optional
   `react-devtools` subpath is the only React surface.
 - **Not a metrics/Tracing backend.** Adapters emit into caller-provided
@@ -52,7 +55,9 @@ loosening the claim.
 | Action history | inspector | At most 200 records; presentation/debug only. |
 | Counters/histograms/gauges | metrics collector | Caller-scoped; not persisted by this part. |
 | Token pair | caller's storage | `TokenManager` reads/writes through callbacks; never persists or logs. |
-| SimpleAuth users/sessions | `createSimpleAuth` process | In-memory `Map`; lost on restart unless a `SessionStore` is supplied. |
+| SimpleAuth users/sessions | `createSimpleAuth` process | Users/MFA secrets in memory; sessions in `MemorySessionStore` by default or a supplied SQL `SessionStore`. |
+| Sessions (SQL adapter) | caller's SQL engine | Token hashes + session JSON + expiry; raw tokens never persisted. |
+| Lease locks | `LeaseLockStore` (memory or SQL) | Active leases + monotonic `fenceToken`; released rows retained so tokens never regress. |
 | Cookie values | browser `document.cookie` | Opt-in client preferences only; never tokens. |
 | Server entity rows | server / consumer | Must never be written directly by this part. |
 | Offline mutation queue | **nobody** | Forbidden state: it does not exist. |
@@ -73,7 +78,11 @@ loosening the claim.
 | `createAgentTools` | 0.1.x | 5 named read-only tools | MCP clients |
 | `createMcpServer` | 0.1.x | JSON-RPC 2.0 over newline-delimited stdio | agent hosts |
 | `createCookieStore` / `syncToCookie` | 0.1.x | cookie-backed string map | client preferences |
-| `withAuth(store, auth, getIdentity)` | 0.1.x | wrapped `EntityStore` | policy enforcement |
+| `withAuth(store, auth, getIdentity, options?)` | 0.1.x / 0.2.x | wrapped `EntityStore`; optional `{ resource, getContext }` | policy enforcement |
+| `createSqlSessionStore` / `MemorySessionStore` | 0.2.x | dialect-neutral `SessionStore` over `{ all, run }` SQL executor | SQLite/Turso/PostgreSQL hosts |
+| `createRbacPolicy` | 0.2.x | hierarchical RBAC + SoD `AuthPolicy` | accounting authorization |
+| `generateTotp` / `verifyTotp` / `createTotpEnrollment` / recovery helpers | 0.2.x | RFC 6238 TOTP + hashed single-use recovery codes | MFA enrollment/approval |
+| `LeaseLockManager` / `createSqlLeaseLockStore` | 0.2.x | acquire/renew/release/checkFence/assertFence, 409 on loss | period close, imports, exclusivity |
 
 ### Error taxonomy
 
@@ -222,6 +231,21 @@ a runnable test target.
 | `SURE-STATE-1004` | Version stamps increase monotonically per entity under the server's compare-and-set; this library never decrements or reuses a version. | determinism | `src/version-stamp.ts` (helpers only) | none | specified |
 | `SURE-STATE-1005` | Wall-clock fields (`timestamp`, `durationMs`, metric observations) are excluded from determinism claims; only ids and state transitions are reproducible. | determinism | documentation contract | `src/inspector.ts:91-93` | implemented |
 
+### 5.11 Phase 2 extensions (0.2.0)
+
+| ID | Statement | Type | Enforcement | Evidence | Status |
+|---|---|---|---|---|---|
+| `SURE-STATE-1101` | `createSqlSessionStore` hashes tokens with SHA-256 for lookup, never stores the raw token, upserts/deletes/cleans expired rows, and supports `?`/`$` placeholders and validated table names; `MemorySessionStore` remains the default. | safety | `src/session-store.ts` | `src/session-store.test.ts` | tested |
+| `SURE-STATE-1102` | `AuthAdapter.can(identity, action, entity?, context?)` accepts scoped `AuthContext` (`companyId`, `resource`, `amountMinor`, `creatorId`) while remaining backward-compatible; `withAuth` forwards optional `resource`/`getContext`. | compat | `src/auth-types.ts`, `src/auth-builtin.ts`, `src/auth-store.ts` | `src/auth-store.test.ts`, `src/rbac.test.ts` | tested |
+| `SURE-STATE-1103` | `createRbacPolicy` resolves transitive role inheritance, matches exact/list/wildcard actions/resources, lets explicit deny override allow, defaults to deny, and rejects unknown parents, cycles, and throwing predicates by failing closed. | safety | `src/rbac.ts` | `src/rbac.test.ts` | tested |
+| `SURE-STATE-1104` | RBAC rules enforce company scope (rule `companyId` and `identity.companyRoles[companyId]`), minor-unit amount bounds, and creator `self`/`other` constraints; missing or unparseable scope fails closed. | safety | `src/rbac.ts` | `src/rbac.test.ts` | tested |
+| `SURE-STATE-1105` | SoD rules deny mutually exclusive held roles and conflicting duties (both role and permission SoD). | security | `src/rbac.ts` | `src/rbac.test.ts` | tested |
+| `SURE-STATE-1106` | TOTP matches RFC 6238 SHA-1 vectors, supports SHA-256/SHA-512 and custom period/digits, verifies only within the drift window with constant-time comparison, and rejects malformed codes. | security | `src/mfa.ts` | `src/mfa.test.ts` | tested |
+| `SURE-STATE-1107` | Recovery codes are returned once as plaintext and stored only as salted hashes; verification is constant-time and `consumeRecoveryCode` removes the matched hash so reuse fails. | security | `src/mfa.ts`, `src/auth-builtin.ts` | `src/mfa.test.ts` | tested |
+| `SURE-STATE-1108` | `Session` carries `mfaVerified`, `mfaVerifiedAt`, and `mfaMethod`; MFA-enabled logins start `mfaVerified: false`, `authenticate()` returns null until `verifyMfa()` succeeds, and TOTP replay is rejected. | security | `src/auth-types.ts`, `src/auth-builtin.ts` | `src/mfa.test.ts` | tested |
+| `SURE-STATE-1109` | `LeaseLockManager` acquire/renew/release/checkFence/assertFence use monotonic `fenceToken`s, allow re-acquisition after expiry/release with a higher token, and surface held or lost leases as `LeaseConflictError` (`ConflictError`, code `CONFLICT`, status 409). | safety | `src/lease.ts` | `src/lease.test.ts` | tested |
+| `SURE-STATE-1110` | `createSqlLeaseLockStore` uses one atomic `INSERT ... ON CONFLICT DO UPDATE ... WHERE expires_at <= now RETURNING` statement, keeps released rows with `expires_at = 0` so fence tokens never regress, and supports `?`/`$` placeholders and validated table names. | safety | `src/lease.ts` | `src/lease.test.ts` | tested |
+
 ## 6. Bounds and concurrency
 
 | Resource | Bound | Notes |
@@ -306,9 +330,10 @@ bundled. The optional React peer is not distributed.
 
 ## 9. Compatibility and migration
 
-- **Version range:** `0.1.x`. Additive minor releases only. The package name
+- **Version range:** `0.2.x`. Additive minor releases only. The package name
   is scoped (`@shing.wong/sure-state`); the unscoped `sure-state` is a
-  different package.
+  different package. `0.2.0` is additive over `0.1.10`: existing 3-argument
+  `can()` and 3-argument `withAuth()` calls remain valid.
 - **Stable surfaces:** export names, `EntityApi` method names, `SyncStrategy`
   values, `PushEvent.type` values, `ConflictError.code`/`statusCode`, the five
   MCP tool names, and the `Inspector`/`MetricsCollector` method names.
@@ -325,9 +350,9 @@ bundled. The optional React peer is not distributed.
 
 ## 10. Test plan
 
-**Current evidence (69 tests, all passing):** `npm test` → 7 files. Coverage is
-concentrated in the store core, field mutations, auth, agent tools, and
-portability. There are **no tests** for `createTokenManager`,
+**Current evidence (104 tests, all passing):** `npm test` → 11 files. Coverage
+is concentrated in the store core, field mutations, auth, session stores,
+RBAC/SoD, MFA, lease locks, agent tools, and portability. There are **no tests** for `createTokenManager`,
 `createWebSocketClient`, `createMcpServer` beyond the happy path/unknown tool,
 `createMetricsCollector`/`attachMetrics`/`attachOtelSpans`, `createCookieStore`,
 or inspector bounds/PII.
@@ -379,3 +404,4 @@ superseding push, and a token-refresh storm.
 | Date | Change | Version |
 |---|---|---|
 | 2026-11-30 | Initial invariant spec; 69 invariants; offline rule decided as prohibited; gaps recorded for WS replay/auth, conflicts, PII, bounds, and browser subpaths. | 0.1.10 |
+| 2026-12-15 | Additive Phase 2 extensions: SQL session store, scoped RBAC + SoD policy, TOTP MFA + recovery codes + session MFA state, and generic lease locks with SQL adapter (`SURE-STATE-1101`–`1110`); 104 tests. | 0.2.0 |

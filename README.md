@@ -411,19 +411,121 @@ const adapter: AuthAdapter = {
   logout: async (token) => { /* delegate */ },
   getSession: async (token) => { /* delegate */ },
   authenticate: async (token) => { /* delegate */ },
-  can: async (identity, action, entity) => { /* policy check */ },
+  can: async (identity, action, entity, context) => { /* policy check */ },
   on: (event, handler) => { /* subscribe */ },
 }
 ```
 
-### Policy Enforcement
+### Persistent sessions (SQL)
 
-Wrap entity stores with `withAuth()` to enforce access control on every mutation:
+`MemorySessionStore` remains the default. For restarts or multiple workers,
+`createSqlSessionStore()` accepts any `{ all, run }` SQL executor (SQLite,
+Turso/libSQL, PostgreSQL, or a `sure-store` driver) and never stores raw tokens:
 
 ```ts
-const protectedStore = withAuth(store, auth, getIdentity)
-await protectedStore.create(data)  // checks can() before executing
+import { createSimpleAuth, createSqlSessionStore } from '@shing.wong/sure-state'
+
+const auth = createSimpleAuth({
+  sessions: {
+    store: createSqlSessionStore({ executor: sqlExecutor }),
+  },
+})
 ```
+
+Use `placeholder: '$'` for PostgreSQL; the default `?` fits SQLite/Turso.
+Run `ddl()` or `init()` when the host owns migrations.
+
+### Policy Enforcement
+
+Wrap entity stores with `withAuth()` to enforce access control on every mutation
+and pass scoped accounting context (`companyId`, `resource`, `amountMinor`,
+`creatorId`) through the optional fourth `can()` argument:
+
+```ts
+import { createRbacPolicy, createSimpleAuth, withAuth } from '@shing.wong/sure-state'
+
+const policy = createRbacPolicy({
+  roles: {
+    viewer: { permissions: [{ action: 'read', resource: '*' }] },
+    preparer: {
+      inherits: ['viewer'],
+      permissions: [{ action: ['create', 'update'], resource: 'journal' }],
+    },
+    approver: {
+      inherits: ['viewer'],
+      permissions: [{
+        action: 'approve',
+        resource: 'journal',
+        maxAmountMinor: 1_000_000,
+        creator: 'other',
+      }],
+    },
+  },
+  sod: [{ roles: ['preparer', 'approver'], reason: 'Preparer cannot approve' }],
+})
+
+const auth = createSimpleAuth({ policy })
+const protectedStore = withAuth(store, auth, getIdentity, {
+  resource: 'journal',
+  getContext: (action, entity) => ({
+    companyId: 'company-a',
+    creatorId: entity?.creatorId,
+    amountMinor: entity?.amountMinor,
+  }),
+})
+```
+
+Roles support transitive `inherits`, wildcard actions/resources (`post`, `post:*`),
+explicit `deny` overrides, minor-unit amount bounds, `creator: 'self' | 'other'`
+four-eyes rules, company scoping (`context.companyId` or
+`identity.companyRoles`), and SoD role/duty conflicts. Missing scope fails closed.
+
+### MFA (TOTP + recovery codes)
+
+Zero-dependency RFC 6238 TOTP using `node:crypto`, with single-use salted-hash
+recovery codes and MFA verification state on `Session`:
+
+```ts
+const enrollment = await auth.enrollMfa(session.token)
+// Show enrollment.secret, enrollment.otpauthUri, enrollment.recoveryCodes once.
+const code = generateTotp(enrollment.secret)
+await auth.confirmMfa(session.token, code)
+
+// On a later login, the session starts with mfaVerified: false and
+// authenticate() returns null until the second factor succeeds:
+const verified = await auth.verifyMfa(loginSession.token, code)
+await auth.verifyMfa(loginSession.token, recoveryCode) // consumed once
+```
+
+`Session` exposes `mfaVerified`, `mfaVerifiedAt`, and `mfaMethod`; the
+`enrollMfa` method returns plaintext recovery codes once and persists only
+hashes.
+
+### Lease locks (fencing)
+
+`LeaseLockManager` complements `stampFor` / `ConflictError` (409) for
+exclusive work such as period close or long-running imports:
+
+```ts
+import { LeaseLockManager, ConflictError } from '@shing.wong/sure-state'
+
+const locks = new LeaseLockManager({ ttlMs: 15_000 })
+const lease = await locks.acquire('period:2026-01', 'worker-a')
+try {
+  await locks.assertFence('period:2026-01', lease.fenceToken)
+  await locks.renew(lease)
+  // write with the fence token in the same transaction if the store supports it
+} finally {
+  await locks.release(lease)
+}
+```
+
+`acquire`, `renew`, and `assertFence` throw `LeaseConflictError` (extends
+`ConflictError`, `statusCode: 409`) when the lease is held or lost. Fencing
+tokens increase monotonically across expiry, release, and re-acquisition.
+`createSqlLeaseLockStore()` provides the atomic SQLite/Turso/PostgreSQL
+`INSERT ... ON CONFLICT DO UPDATE ... WHERE expires_at <= now RETURNING` adapter,
+and the default is in-process `MemoryLeaseLockStore`.
 
 ### Audit Trail
 
@@ -506,6 +608,10 @@ OpenCode connects via MCP and calls `list_stores`, `get_store_state`, `get_actio
 | `src/create-mcp-server.ts` | `createMcpServer` — lightweight MCP protocol over stdio |
 | `src/websocket.ts` | `createWebSocketClient` — real-time sync |
 | `src/auth.ts` | `createTokenManager` — JWT lifecycle |
+| `src/session-store.ts` | `MemorySessionStore`, `createSqlSessionStore` — session persistence |
+| `src/rbac.ts` | `createRbacPolicy` — hierarchical RBAC + SoD |
+| `src/mfa.ts` | RFC 6238 TOTP + recovery codes |
+| `src/lease.ts` | `LeaseLockManager`, SQL/memory lease stores |
 | `src/version-stamp.ts` | `stampFor`, `ConflictError` — optimistic concurrency |
 | `src/test-utils.ts` | `createMockApi`, `recordActions`, `waitForStore`, `createTestStore` |
 
@@ -575,6 +681,6 @@ git clone git@github.com:ShingWong/sure-state.git
 cd sure-state
 npm install
 npm run build
-npm test                      # 69 tests
+npm test                      # 104 tests
 npm run lint                  # tsc --noEmit
 ```

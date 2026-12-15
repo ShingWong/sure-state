@@ -1,10 +1,22 @@
+// SPDX-License-Identifier: MIT
 import type { EntityStore } from './types.js'
-import type { AuthAdapter, Identity } from './auth-types.js'
+import type { AuthAdapter, AuthContext, Identity } from './auth-types.js'
+
+export interface WithAuthOptions {
+  /** Optional resource label passed to `AuthAdapter.can()` context. */
+  resource?: string
+  /** Build scoped authorization context per operation. */
+  getContext?: (
+    action: string,
+    entity: unknown,
+  ) => AuthContext | Promise<AuthContext>
+}
 
 export function withAuth<T extends { id: string }, TCreate = Partial<T>, TUpdate = Partial<T>>(
   store: EntityStore<T, TCreate, TUpdate>,
   auth: AuthAdapter,
   getIdentity: () => Promise<Identity | null>,
+  options: WithAuthOptions = {},
 ): EntityStore<T, TCreate, TUpdate> {
   const wrapped = { ...store } as EntityStore<T, TCreate, TUpdate>
 
@@ -14,7 +26,16 @@ export function withAuth<T extends { id: string }, TCreate = Partial<T>, TUpdate
       auth.emit?.('auth:unauthenticated' as any, { action, timestamp: Date.now() } as any)
       return false
     }
-    const allowed = await auth.can(identity, action, entity)
+    const supplied = options.getContext
+      ? await options.getContext(action, entity)
+      : {}
+    const context: AuthContext = {
+      ...supplied,
+      ...(options.resource !== undefined && supplied.resource === undefined
+        ? { resource: options.resource }
+        : {}),
+    }
+    const allowed = await auth.can(identity, action, entity, context)
     if (!allowed) {
       auth.emit?.('auth:denied' as any, {
         identity, action, entityType: (entity as any)?.id ? 'entity' : undefined,
